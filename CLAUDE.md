@@ -70,9 +70,17 @@ attributes; a direct function import would bind the original and bypass the patc
   hour×weekday baseline always works; a weekly job trains a GBM into
   `FORECAST_MODEL_PATH` (file on the `./data` volume, no DB table), used per
   place only with ≥ `FORECAST_MIN_SAMPLES` history rows AND better MAE than
-  the baseline. Features = time + lags + raw signals (temp, rain, speed
-  ratio, events) with neutral imputation; the bundle stores `feature_names`
-  and a layout mismatch falls back to baseline. Visitor feedback
+  the baseline. Features = time + `recent_mean` + raw signals (temp, rain,
+  speed ratio, events) with neutral imputation; the bundle stores
+  `feature_names` and a layout mismatch falls back to baseline.
+  **No short-horizon lag belongs in `FEATURE_NAMES`.** Training would read it
+  from the previous History row (15 min before the target) but a forecast only
+  knows the score at request time and reuses it for every horizon, so the model
+  learns to echo it and every prediction comes out flat. It also breaks the
+  MAE guard: the GBM gets a feature the baseline lacks, so it always "wins".
+  `recent_mean` is fine — a slow per-place level that means the same thing at
+  fit and predict time. Raw signals are still frozen at their latest values
+  when predicting, which mutes the curve (known, mild). Visitor feedback
   (`POST /feedback/{id}`, quiet/moderate/busy) overrides training targets
   within ±90 min — real labels beat the system's own estimate. Anomalies
   (`GET /anomalies`) = on-demand z-score per (hour, weekday) cell, global

@@ -54,18 +54,14 @@ def test_predict_baseline_cell_then_average_then_neutral() -> None:
 def test_feature_row_flags_colombian_holiday() -> None:
     holiday = datetime(2026, 7, 20, 10, 0)  # Independence Day
     assert engine.is_colombian_holiday(holiday) is True
-    row = engine.build_feature_row(
-        target=holiday, latitude=4.6, longitude=-74.0, recent_mean=50.0, last_activity=40.0
-    )
+    row = engine.build_feature_row(target=holiday, latitude=4.6, longitude=-74.0, recent_mean=50.0)
     assert len(row) == len(engine.FEATURE_NAMES)
     assert row[3] == 1.0  # is_holiday
 
 
 def test_feature_row_imputes_missing_raw_signals() -> None:
     target = datetime(2026, 7, 6, 8, 0)
-    row = engine.build_feature_row(
-        target=target, latitude=4.6, longitude=-74.0, recent_mean=50.0, last_activity=40.0
-    )
+    row = engine.build_feature_row(target=target, latitude=4.6, longitude=-74.0, recent_mean=50.0)
     # Missing raw signals get neutral values: Bogotá temp, dry, free flow, no events.
     assert row[-4:] == [15.0, 0.0, 1.0, 0.0]
 
@@ -74,7 +70,6 @@ def test_feature_row_imputes_missing_raw_signals() -> None:
         latitude=4.6,
         longitude=-74.0,
         recent_mean=50.0,
-        last_activity=40.0,
         temperature_c=22.0,
         precipitation_mm=3.5,
         speed_ratio=0.4,
@@ -138,9 +133,10 @@ def test_train_model_runs_with_enough_data(
 
 
 def _fit_dummy_model() -> HistGradientBoostingRegressor:
+    """A model that depends only on the hour, so predictions must track it."""
     model = HistGradientBoostingRegressor(max_iter=10)
     features = [
-        [float(h), 0.0, 0.0, 0.0, 4.6, -74.0, 50.0, 50.0, 15.0, 0.0, 1.0, 0.0] for h in range(24)
+        [float(h), 0.0, 0.0, 0.0, 4.6, -74.0, 50.0, 15.0, 0.0, 1.0, 0.0] for h in range(24)
     ] * 3
     targets = [h * 2 for h in range(24)] * 3
     model.fit(features, targets)
@@ -166,6 +162,40 @@ def test_forecast_uses_model_when_available(
     response = services.forecast_place(db_session, place, hours=6)
     assert all(point.model == "gbm" for point in response.points)
     assert all(0 <= point.score <= 100 for point in response.points)
+
+
+def test_feature_names_hold_nothing_unknowable_at_forecast_time() -> None:
+    """Every feature must mean the same thing when fitting and when predicting.
+
+    A short-horizon lag ("the score 15 minutes ago") does not: training reads it
+    from the previous row, but a forecast only knows the score at request time
+    and reuses it for every horizon. The model then echoes it and the forecast
+    comes out flat, so the feature layout must stay free of one.
+    """
+    assert "last_activity" not in engine.FEATURE_NAMES
+    assert "recent_mean" in engine.FEATURE_NAMES
+
+
+def test_forecast_is_not_flat_when_the_model_tracks_the_hour(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    """A forecast must have shape: the dummy model depends only on the hour."""
+    path = tmp_path / "model.joblib"  # type: ignore[operator]
+    joblib.dump(
+        {"model": _fit_dummy_model(), "mae": 5.0, "feature_names": engine.FEATURE_NAMES}, path
+    )
+    monkeypatch.setenv("FORECAST_MODEL_PATH", str(path))
+    monkeypatch.setenv("FORECAST_MIN_SAMPLES", "5")
+    get_settings.cache_clear()
+
+    place = _make_place(db_session)
+    base = datetime(2026, 6, 1, 8, tzinfo=UTC)
+    # A flat history: only the hour of the target may move the prediction.
+    _add_history(db_session, place.id, [(base + timedelta(hours=i), 40) for i in range(10)])
+
+    response = services.forecast_place(db_session, place, hours=12)
+    scores = [point.score for point in response.points]
+    assert len(set(scores)) > 1, f"forecast collapsed to a flat line: {scores}"
 
 
 def test_stale_model_falls_back_to_baseline(

@@ -429,7 +429,6 @@ def forecast_place(db: Session, place: Place, hours: int) -> ForecastResponse:
     profile = engine.baseline_profile([(row.created_at, row.activity_score) for row in rows])
     place_average = sum(row.activity_score for row in rows) / len(rows) if rows else None
     recent_mean = place_average if place_average is not None else 50.0
-    last_activity = float(rows[0].activity_score) if rows else 50.0
     # Future raw signals are unknown: assume the latest captured values persist.
     latest = rows[0] if rows else None
 
@@ -441,9 +440,7 @@ def forecast_place(db: Session, place: Place, hours: int) -> ForecastResponse:
     for step in range(1, hours + 1):
         target = now + timedelta(hours=step)
         if model is not None:
-            score, confidence, used = _predict_with_model(
-                model, target, place, recent_mean, last_activity, latest
-            )
+            score, confidence, used = _predict_with_model(model, target, place, recent_mean, latest)
         else:
             score, confidence = engine.predict_baseline(profile, place_average, target)
             used = "baseline"
@@ -493,7 +490,6 @@ def _predict_with_model(
     target: datetime,
     place: Place,
     recent_mean: float,
-    last_activity: float,
     latest: History | None,
 ) -> tuple[int, float, str]:
     """Predict one point with the trained model; confidence derives from its MAE."""
@@ -502,7 +498,6 @@ def _predict_with_model(
         latitude=place.latitude,
         longitude=place.longitude,
         recent_mean=recent_mean,
-        last_activity=last_activity,
         temperature_c=latest.temperature_c if latest else None,
         precipitation_mm=latest.precipitation_mm if latest else None,
         speed_ratio=engine.speed_ratio_from(
@@ -598,11 +593,11 @@ def train_model(db: Session) -> dict[str, object]:
 def _build_training_samples(db: Session) -> list[tuple[datetime, list[float], int]]:
     """Turn History into ``(created_at, features, activity_score)`` samples.
 
-    Lag features (``recent_mean``, ``last_activity``) are computed per place in
-    chronological order so each sample only sees data available up to its time.
-    When a visitor feedback exists close in time to a History row, its mapped
-    score replaces the row's own estimate as the target — a real label beats
-    the system's guess.
+    ``recent_mean`` is accumulated per place in chronological order so each
+    sample only sees data available up to its own timestamp. When a visitor
+    feedback exists close in time to a History row, its mapped score replaces
+    the row's own estimate as the target — a real label beats the system's
+    guess.
     """
     places = {place.id: place for place in db.scalars(select(Place))}
     by_place: dict[int, list[History]] = defaultdict(list)
@@ -617,18 +612,13 @@ def _build_training_samples(db: Session) -> list[tuple[datetime, list[float], in
             continue
         rows.sort(key=lambda row: row.created_at)
         running_sum = 0.0
-        previous: History | None = None
         for index, row in enumerate(rows):
             recent_mean = running_sum / index if index else float(row.activity_score)
-            last_activity = (
-                float(previous.activity_score) if previous else float(row.activity_score)
-            )
             features = engine.build_feature_row(
                 target=row.created_at,
                 latitude=place.latitude,
                 longitude=place.longitude,
                 recent_mean=recent_mean,
-                last_activity=last_activity,
                 temperature_c=row.temperature_c,
                 precipitation_mm=row.precipitation_mm,
                 speed_ratio=engine.speed_ratio_from(row.current_speed_kmh, row.free_flow_speed_kmh),
@@ -643,7 +633,6 @@ def _build_training_samples(db: Session) -> list[tuple[datetime, list[float], in
                 )
             )
             running_sum += row.activity_score
-            previous = row
     return samples
 
 

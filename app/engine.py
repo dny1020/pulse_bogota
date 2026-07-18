@@ -48,6 +48,12 @@ DISCOVERY_FRIENDLY: set[str] = {
 # same column layout at fit and predict time. The bundle on disk stores this
 # list; a mismatch means the model was trained on an older layout and must not
 # be used (services.py falls back to the baseline).
+#
+# No short-horizon lag ("what was the score 15 minutes ago") lives here on
+# purpose. Training would read it from the previous History row, but a forecast
+# can only ever know the score at request time, so the model learned to echo it
+# and every horizon came out flat. ``recent_mean`` is the place's long-run level
+# and moves slowly enough to mean the same thing at fit and predict time.
 FEATURE_NAMES: list[str] = [
     "hour",
     "day_of_week",
@@ -56,7 +62,6 @@ FEATURE_NAMES: list[str] = [
     "latitude",
     "longitude",
     "recent_mean",
-    "last_activity",
     "temperature_c",
     "precipitation_mm",
     "speed_ratio",
@@ -218,7 +223,6 @@ def build_feature_row(
     latitude: float,
     longitude: float,
     recent_mean: float,
-    last_activity: float,
     temperature_c: float | None = None,
     precipitation_mm: float | None = None,
     speed_ratio: float | None = None,
@@ -229,9 +233,8 @@ def build_feature_row(
     Used at both training time (``target`` = a History row's timestamp, raw
     signals = that row's captured values) and inference time (``target`` = a
     future hour). Future raw signals are unknown, so inference passes the most
-    recent captured values — a persistence assumption, like ``last_activity``.
-    ``None`` raw signals are imputed with neutral values so the vector shape
-    never changes.
+    recent captured values — a persistence assumption. ``None`` raw signals are
+    imputed with neutral values so the vector shape never changes.
     """
     return [
         float(target.hour),
@@ -241,7 +244,6 @@ def build_feature_row(
         latitude,
         longitude,
         recent_mean,
-        last_activity,
         temperature_c if temperature_c is not None else _NEUTRAL_TEMPERATURE_C,
         precipitation_mm if precipitation_mm is not None else _NEUTRAL_PRECIPITATION_MM,
         speed_ratio if speed_ratio is not None else _NEUTRAL_SPEED_RATIO,
