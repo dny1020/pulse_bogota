@@ -21,6 +21,8 @@ FROM base AS test
 # (python:3.13-slim doesn't ship it). Only the test stage needs this.
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && rm -rf /var/lib/apt/lists/*
+# Pinned: pyright otherwise downloads the newest Node.js, alphas included.
+ENV PYRIGHT_PYTHON_NODE_VERSION=24.11.0
 RUN uv sync --frozen
 COPY app ./app
 COPY tests ./tests
