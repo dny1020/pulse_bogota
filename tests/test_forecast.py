@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import joblib
 import pytest
@@ -14,6 +15,8 @@ from app import engine, services
 from app.core import get_settings
 from app.database import History, Place
 from app.services import train_model
+
+BOGOTA = ZoneInfo("America/Bogota")
 
 
 def _make_place(db: Session) -> Place:
@@ -101,6 +104,52 @@ def test_forecast_returns_hourly_points_from_baseline(db_session: Session) -> No
     assert all(0.0 <= point.confidence <= 1.0 for point in response.points)
 
 
+def test_forecast_peak_keeps_its_bogota_hour(db_session: Session) -> None:
+    """History is stored in UTC, but an 18:00 Bogotá peak is forecast at 18:00."""
+    place = _make_place(db_session)
+    monday = datetime(2026, 6, 1, tzinfo=BOGOTA)
+    week = [monday + timedelta(hours=i) for i in range(24 * 7)]
+    _add_history(
+        db_session,
+        place.id,
+        [(moment.astimezone(UTC), 90 if moment.hour == 18 else 10) for moment in week],
+    )
+
+    response = services.forecast_place(db_session, place, hours=24)
+    assert [p.timestamp.hour for p in response.points if p.score == 90] == [18]
+    assert services.best_time(db_session, place, hours=24).worst.timestamp.hour == 18
+
+
+def test_forecast_peak_keeps_its_bogota_weekday(db_session: Session) -> None:
+    """Sunday 20:00 in Bogotá is already Monday 01:00 in UTC."""
+    place = _make_place(db_session)
+    sunday_8pm = datetime(2026, 6, 7, 20, tzinfo=BOGOTA)
+    _add_history(
+        db_session,
+        place.id,
+        [
+            (sunday_8pm.astimezone(UTC), 90),
+            ((sunday_8pm - timedelta(days=3)).astimezone(UTC), 10),
+        ],
+    )
+
+    response = services.forecast_place(db_session, place, hours=24 * 7)
+    peaks = [p.timestamp for p in response.points if p.score == 90]
+    assert [(peak.weekday(), peak.hour) for peak in peaks] == [(6, 20)]
+
+
+def test_training_features_use_bogota_time(db_session: Session) -> None:
+    """In UTC this row would be Monday 20 July 01:00: a weekday and a holiday."""
+    place = _make_place(db_session)
+    sunday_8pm = datetime(2026, 7, 19, 20, tzinfo=BOGOTA)
+    _add_history(db_session, place.id, [(sunday_8pm.astimezone(UTC), 40)])
+
+    moment, features, _ = services._build_training_samples(db_session)[0]
+    assert (moment.hour, moment.weekday()) == (20, 6)
+    # hour, day_of_week, is_weekend, is_holiday
+    assert features[:4] == [20.0, 6.0, 1.0, 0.0]
+
+
 def test_forecast_without_history_is_neutral(db_session: Session) -> None:
     place = _make_place(db_session)
     response = services.forecast_place(db_session, place, hours=3)
@@ -147,9 +196,7 @@ def test_forecast_uses_model_when_available(
     db_session: Session, monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
     path = tmp_path / "model.joblib"  # type: ignore[operator]
-    joblib.dump(
-        {"model": _fit_dummy_model(), "mae": 5.0, "feature_names": engine.FEATURE_NAMES}, path
-    )
+    services._persist_model(_fit_dummy_model(), 5.0, str(path))
 
     monkeypatch.setenv("FORECAST_MODEL_PATH", str(path))
     monkeypatch.setenv("FORECAST_MIN_SAMPLES", "5")
@@ -181,9 +228,7 @@ def test_forecast_is_not_flat_when_the_model_tracks_the_hour(
 ) -> None:
     """A forecast must have shape: the dummy model depends only on the hour."""
     path = tmp_path / "model.joblib"  # type: ignore[operator]
-    joblib.dump(
-        {"model": _fit_dummy_model(), "mae": 5.0, "feature_names": engine.FEATURE_NAMES}, path
-    )
+    services._persist_model(_fit_dummy_model(), 5.0, str(path))
     monkeypatch.setenv("FORECAST_MODEL_PATH", str(path))
     monkeypatch.setenv("FORECAST_MIN_SAMPLES", "5")
     get_settings.cache_clear()
@@ -204,7 +249,7 @@ def test_stale_model_falls_back_to_baseline(
     """A bundle trained on an older feature layout must be ignored, not crash."""
     path = tmp_path / "model.joblib"  # type: ignore[operator]
     # Old-format bundle: no feature_names (pre-versioning) -> stale.
-    joblib.dump({"model": _fit_dummy_model(), "mae": 5.0}, path)
+    joblib.dump({"model": _fit_dummy_model(), "mae": 5.0, "timezone": "America/Bogota"}, path)
 
     monkeypatch.setenv("FORECAST_MODEL_PATH", str(path))
     monkeypatch.setenv("FORECAST_MIN_SAMPLES", "5")
@@ -216,6 +261,31 @@ def test_stale_model_falls_back_to_baseline(
 
     response = services.forecast_place(db_session, place, hours=6)
     assert all(point.model == "baseline" for point in response.points)
+
+
+def test_model_trained_on_utc_hours_falls_back_to_baseline(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    """Same feature names, but no timezone mark: it learned UTC hours."""
+    path = tmp_path / "model.joblib"  # type: ignore[operator]
+    joblib.dump(
+        {"model": _fit_dummy_model(), "mae": 5.0, "feature_names": engine.FEATURE_NAMES}, path
+    )
+    monkeypatch.setenv("FORECAST_MODEL_PATH", str(path))
+    monkeypatch.setenv("FORECAST_MIN_SAMPLES", "5")
+    get_settings.cache_clear()
+
+    place = _make_place(db_session)
+    base = datetime(2026, 6, 1, 8, tzinfo=UTC)
+    _add_history(db_session, place.id, [(base + timedelta(hours=i), 40) for i in range(10)])
+
+    response = services.forecast_place(db_session, place, hours=6)
+    assert all(point.model == "baseline" for point in response.points)
+
+    # Retraining replaces the file with a bundle that is accepted again.
+    services._persist_model(_fit_dummy_model(), 5.0, str(path))
+    response = services.forecast_place(db_session, place, hours=6)
+    assert all(point.model == "gbm" for point in response.points)
 
 
 # --- endpoint -------------------------------------------------------------

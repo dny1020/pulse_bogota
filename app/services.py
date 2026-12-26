@@ -16,7 +16,7 @@ import os
 import random
 import statistics
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -43,6 +43,17 @@ from app.schemas import (
 log = get_logger(__name__)
 
 _BOGOTA_TZ = ZoneInfo("America/Bogota")
+
+
+def _to_bogota(moment: datetime) -> datetime:
+    """Convert a stored UTC timestamp to Bogotá time.
+
+    PostgreSQL returns aware datetimes; SQLite drops the zone, so a naive value
+    is read as UTC.
+    """
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(_BOGOTA_TZ)
 
 
 # --- places: CRUD, search and geo queries ---------------------------------
@@ -426,7 +437,9 @@ def forecast_place(db: Session, place: Place, hours: int) -> ForecastResponse:
         A :class:`ForecastResponse` with one point per future hour.
     """
     rows = history_for_place(db, place.id)  # newest first
-    profile = engine.baseline_profile([(row.created_at, row.activity_score) for row in rows])
+    profile = engine.baseline_profile(
+        [(_to_bogota(row.created_at), row.activity_score) for row in rows]
+    )
     place_average = sum(row.activity_score for row in rows) / len(rows) if rows else None
     recent_mean = place_average if place_average is not None else 50.0
     # Future raw signals are unknown: assume the latest captured values persist.
@@ -516,9 +529,9 @@ def _predict_with_model(
 def _load_model() -> dict[str, object] | None:
     """Load the trained model bundle from disk, or ``None`` if unavailable.
 
-    A bundle trained on a different feature layout is rejected (returns
-    ``None`` → baseline applies) instead of crashing predictions with a shape
-    mismatch; the next weekly training run replaces it.
+    A bundle trained on a different feature layout, or on hours of another
+    timezone, is rejected (returns ``None`` → baseline applies) instead of
+    crashing or shifting predictions; a later training run replaces it.
     """
     path = get_settings().forecast_model_path
     if not os.path.exists(path):
@@ -531,6 +544,10 @@ def _load_model() -> dict[str, object] | None:
         return None
     if bundle.get("feature_names") != engine.FEATURE_NAMES:
         log.warning("forecast_model_stale_features", path=path)
+        return None
+    # Bundles without this mark were trained on UTC hours.
+    if bundle.get("timezone") != _BOGOTA_TZ.key:
+        log.warning("forecast_model_stale_timezone", path=path)
         return None
     return bundle
 
@@ -591,7 +608,7 @@ def train_model(db: Session) -> dict[str, object]:
 
 
 def _build_training_samples(db: Session) -> list[tuple[datetime, list[float], int]]:
-    """Turn History into ``(created_at, features, activity_score)`` samples.
+    """Turn History into ``(bogota_time, features, activity_score)`` samples.
 
     ``recent_mean`` is accumulated per place in chronological order so each
     sample only sees data available up to its own timestamp. When a visitor
@@ -614,8 +631,9 @@ def _build_training_samples(db: Session) -> list[tuple[datetime, list[float], in
         running_sum = 0.0
         for index, row in enumerate(rows):
             recent_mean = running_sum / index if index else float(row.activity_score)
+            local_time = _to_bogota(row.created_at)
             features = engine.build_feature_row(
-                target=row.created_at,
+                target=local_time,
                 latitude=place.latitude,
                 longitude=place.longitude,
                 recent_mean=recent_mean,
@@ -627,7 +645,7 @@ def _build_training_samples(db: Session) -> list[tuple[datetime, list[float], in
             target_score = _feedback_target_for(feedback_by_place.get(place_id, []), row.created_at)
             samples.append(
                 (
-                    row.created_at,
+                    local_time,
                     features,
                     target_score if target_score is not None else row.activity_score,
                 )
@@ -664,11 +682,17 @@ def _feedback_target_for(feedback: list[tuple[datetime, int]], moment: datetime)
 
 
 def _persist_model(model: HistGradientBoostingRegressor, mae: float, path: str) -> None:
-    """Serialise the trained model, its MAE and the feature layout to ``path``."""
+    """Serialise the trained model, its MAE, feature layout and timezone to ``path``."""
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    joblib.dump({"model": model, "mae": mae, "feature_names": engine.FEATURE_NAMES}, path)
+    bundle = {
+        "model": model,
+        "mae": mae,
+        "feature_names": engine.FEATURE_NAMES,
+        "timezone": _BOGOTA_TZ.key,
+    }
+    joblib.dump(bundle, path)
 
 
 # --- anomalies: model-free z-score per (hour, weekday) cell ----------------
@@ -710,6 +734,8 @@ def detect_anomalies(
         global_mean = statistics.mean(scores)
         global_std = statistics.pstdev(scores)
 
+        # Grouping by UTC is fine here: Bogotá is always UTC-5, so the cells hold
+        # the same readings, and the (hour, weekday) key is never returned.
         cells: dict[tuple[int, int], list[int]] = {}
         for row in rows:
             key = (row.created_at.hour, row.created_at.weekday())

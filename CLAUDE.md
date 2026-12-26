@@ -72,7 +72,9 @@ attributes; a direct function import would bind the original and bypass the patc
   place only with ≥ `FORECAST_MIN_SAMPLES` history rows AND better MAE than
   the baseline. Features = time + `recent_mean` + raw signals (temp, rain,
   speed ratio, events) with neutral imputation; the bundle stores
-  `feature_names` and a layout mismatch falls back to baseline.
+  `feature_names` and `timezone`, and a mismatch in either falls back to baseline.
+  History is stored in UTC but profiled, trained and predicted in Bogotá time
+  (`services._to_bogota`).
   **No short-horizon lag belongs in `FEATURE_NAMES`.** Training would read it
   from the previous History row (15 min before the target) but a forecast only
   knows the score at request time and reuses it for every horizon, so the model
