@@ -98,18 +98,17 @@ are dialect-neutral, so both engines behave the same.
 
 ## Deployment
 
-The app is not deployed right now. The target is a **Raspberry Pi (arm64)** that
-only pulls the prebuilt image, never builds it.
+The app runs on a **Raspberry Pi (arm64)** that only pulls the prebuilt image,
+never builds it. It has no authentication, so nginx serves it to LAN and VPN only.
 
 - On every push to `main`, CI tests and then publishes a multi-arch image
   (amd64 + arm64) to `ghcr.io/dny1020/pulse_bogota`.
-- Deployment is manual by design: the production `compose.yaml` and `.env` live
-  only on the Pi (`/opt/pulse_bogota/`) and are copied over with `scp` when they
-  change. They have to be created again; the last production version is in git:
-  `git show 3382c9e^:infra/compose.yaml`.
-- With both files in place, deploy with
-  `docker compose pull && docker compose up -d` on the Pi.
-- Backups are manual too:
+- Deployment is manual by design. The production `compose.yaml` lives in
+  `/opt/pulse_bogota/` on the Pi and is versioned in the separate homelab repo;
+  `.env` (`POSTGRES_PASSWORD`, API keys) lives only on the Pi.
+- To release: bump the version, push, wait for CI, set the new tag in
+  `compose.yaml` and run `docker compose pull && docker compose up -d` there.
+- The Pi's nightly backup dumps the database. For a manual dump:
   `docker exec pulse-db pg_dump -U pulse pulse | gzip > backup.sql.gz`.
 
 See `CLAUDE.md` for architecture and conventions.
