@@ -100,6 +100,12 @@ attributes; a direct function import would bind the original and bypass the patc
   with traffic data). Only the cooldown is relaxed; otherwise it is a 404. A
   location that leaves an unanswered pick out of range replaces it. The user's
   location is never stored.
+- Picks learn liked **categories** with Thompson sampling once there are
+  `RECOMMENDATION_MIN_ANSWERS` answers; before that the draw is uniform. Math in
+  `engine.category_beliefs`, draw in `services._draw_place`. `strategy` says who
+  chose: `uniform` (before learning), `thompson`, `control` (20% pure chance) or
+  `least_recent`. Judge the learning by comparing `thompson` with `control` in
+  `GET /recommendations/stats`, never with `uniform` (different period).
 - `/nearby` = SQL bounding-box prefilter + Python haversine. No PostGIS.
 
 ## Rules & gotchas

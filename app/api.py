@@ -28,6 +28,7 @@ from app.schemas import (
     PlaceCreate,
     PlaceRead,
     PlaceUpdate,
+    RecommendationStats,
 )
 
 health_router = APIRouter(tags=["health"])
@@ -301,6 +302,12 @@ def discover_pick(
     if record is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No place matches right now")
     return services.read_pick(db, record)
+
+
+@recommendations_router.get("/stats", response_model=RecommendationStats)
+def recommendation_stats(db: Session = Depends(get_db)) -> RecommendationStats:
+    """How picks turned out: compare "thompson" (learned) with "control" (chance)."""
+    return services.recommendation_stats(db)
 
 
 @recommendations_router.post("/{recommendation_id}/outcome", response_model=OutcomeRead)

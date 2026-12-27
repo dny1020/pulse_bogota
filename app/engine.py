@@ -7,6 +7,8 @@ feature builder feeds both the baseline and the optional trained model.
 
 from __future__ import annotations
 
+import random
+from collections import Counter
 from datetime import datetime, timedelta
 
 import holidays
@@ -199,6 +201,77 @@ def is_open_in_slot(category: str, slot: str) -> bool:
     """Whether places of ``category`` are reasonably open during ``slot``."""
     slots = _CATEGORY_SLOTS.get(category.lower())
     return slots is None or slot in slots
+
+
+# --- learning which categories are liked (Thompson sampling) ---------------
+
+# Outcome -> (reward, weight). Only a rated visit is full evidence; accepting or
+# rejecting a pick says little about whether the place would have been liked.
+_SIGNALS: dict[str, tuple[float, float]] = {
+    "liked": (1.0, 1.0),
+    "disliked": (0.0, 1.0),
+    "going": (1.0, 0.3),
+    "another": (0.0, 0.3),
+}
+
+# How many visits the starting point of a category is worth.
+_PRIOR_STRENGTH = 4.0
+
+# Share of picks that ignore what was learned: finds new tastes and gives a
+# baseline to compare against.
+CONTROL_SHARE = 0.2
+
+_CHANCE_DRAWS = 1000
+
+
+def category_beliefs(
+    answers: list[tuple[str, str]], categories: set[str]
+) -> dict[str, tuple[float, float]]:
+    """Estimate how likely each category is to be liked, as a Beta distribution.
+
+    Every category starts at the overall average, so one with few answers is
+    neither favoured nor ruled out.
+
+    Args:
+        answers: ``(category, outcome)`` pairs.
+        categories: The categories to estimate.
+
+    Returns:
+        Mapping ``category -> (alpha, beta)``.
+    """
+    likes: dict[str, float] = {}
+    weights: dict[str, float] = {}
+    for category, outcome in answers:
+        reward, weight = _SIGNALS[outcome]
+        likes[category] = likes.get(category, 0.0) + reward * weight
+        weights[category] = weights.get(category, 0.0) + weight
+
+    average = (1 + sum(likes.values())) / (2 + sum(weights.values()))
+    beliefs: dict[str, tuple[float, float]] = {}
+    for category in categories:
+        liked = likes.get(category, 0.0)
+        not_liked = weights.get(category, 0.0) - liked
+        beliefs[category] = (
+            _PRIOR_STRENGTH * average + liked,
+            _PRIOR_STRENGTH * (1 - average) + not_liked,
+        )
+    return beliefs
+
+
+def sample_category(beliefs: dict[str, tuple[float, float]], rng: random.Random) -> str:
+    """Draw one plausible value per category and return the highest."""
+    return max(sorted(beliefs), key=lambda category: rng.betavariate(*beliefs[category]))
+
+
+def category_chances(
+    beliefs: dict[str, tuple[float, float]], rng: random.Random
+) -> dict[str, float]:
+    """Estimate how often :func:`sample_category` returns each category.
+
+    Thompson sampling has no simple formula for this, so the draw is repeated.
+    """
+    wins = Counter(sample_category(beliefs, rng) for _ in range(_CHANCE_DRAWS))
+    return {category: wins[category] / _CHANCE_DRAWS for category in beliefs}
 
 
 # --- forecasting ----------------------------------------------------------

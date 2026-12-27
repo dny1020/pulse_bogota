@@ -40,6 +40,8 @@ from app.schemas import (
     PickRead,
     PlaceCreate,
     PlaceUpdate,
+    RecommendationStats,
+    StrategyStats,
 )
 
 log = get_logger(__name__)
@@ -426,6 +428,8 @@ _SHOWN_COOLDOWN = timedelta(days=7)
 _VISITED_COOLDOWN = timedelta(days=30)
 _VISITED_OUTCOMES = {"liked", "disliked"}
 
+_rng = random.Random()
+
 # A place counts as busy when its average for this hour and weekday is above the
 # "Moderate" band. Eight readings are two weeks of 15-minute scoring runs.
 _BUSY_ABOVE = 60
@@ -526,7 +530,7 @@ def _choose_place(
 ) -> tuple[Place, str, float] | None:
     """Choose among ``places``; returns ``(place, strategy, probability)``.
 
-    Uniform among the places that are not busy nor on cooldown. When every one
+    Draws among the places that are not busy nor on cooldown. When every one
     is on cooldown, the least recently shown wins. Busy and disliked places are
     never chosen, even if that leaves no option.
     """
@@ -538,8 +542,46 @@ def _choose_place(
 
     fresh = [place for place in pool if place.id not in on_cooldown]
     if fresh:
-        return random.choice(fresh), "uniform", 1 / len(fresh)
+        return _draw_place(db, fresh)
     return min(pool, key=lambda place: last_shown[place.id]), "least_recent", 1.0
+
+
+def _draw_place(db: Session, places: list[Place]) -> tuple[Place, str, float]:
+    """Draw one place, favouring liked categories once there are enough answers.
+
+    The probability is that of the whole draw (learned share plus control
+    share), whichever of the two made the choice.
+    """
+    answers = _answers_by_category(db)
+    if len(answers) < get_settings().recommendation_min_answers:
+        return _rng.choice(places), "uniform", 1 / len(places)
+
+    by_category: dict[str, list[Place]] = defaultdict(list)
+    for place in places:
+        by_category[place.category.lower()].append(place)
+    beliefs = engine.category_beliefs(answers, set(by_category))
+
+    if _rng.random() < engine.CONTROL_SHARE:
+        place, strategy = _rng.choice(places), "control"
+    else:
+        category = engine.sample_category(beliefs, _rng)
+        place, strategy = _rng.choice(by_category[category]), "thompson"
+
+    category = place.category.lower()
+    learned = engine.category_chances(beliefs, _rng)[category] / len(by_category[category])
+    uniform = 1 / len(places)
+    probability = engine.CONTROL_SHARE * uniform + (1 - engine.CONTROL_SHARE) * learned
+    return place, strategy, probability
+
+
+def _answers_by_category(db: Session) -> list[tuple[str, str]]:
+    """Every answered recommendation as ``(category, outcome)``."""
+    stmt = (
+        select(Place.category, Recommendation.outcome)
+        .join(Recommendation, Recommendation.place_id == Place.id)
+        .where(Recommendation.outcome.is_not(None))
+    )
+    return [(category.lower(), outcome) for category, outcome in db.execute(stmt) if outcome]
 
 
 def _pick_history(db: Session, now: datetime) -> tuple[set[int], set[int], dict[int, datetime]]:
@@ -601,6 +643,42 @@ def read_pick(db: Session, record: Recommendation) -> PickRead:
             "data_at": _to_bogota(history.created_at) if history else None,
             "outcome": record.outcome,
         }
+    )
+
+
+def recommendation_stats(db: Session, *, now: datetime | None = None) -> RecommendationStats:
+    """Summarise how picks turned out, per strategy, to judge the learning."""
+    month_ago = (now or datetime.now(UTC)) - timedelta(days=30)
+    outcomes: dict[str, list[str | None]] = defaultdict(list)
+    recent_categories: set[str] = set()
+    for row, category in db.execute(select(Recommendation, Place.category).join(Place)):
+        outcomes[row.strategy].append(row.outcome)
+        if _to_bogota(row.created_at) >= month_ago:
+            recent_categories.add(category.lower())
+
+    strategies = [_strategy_stats(name, outcomes[name]) for name in sorted(outcomes)]
+    answers = sum(item.answered for item in strategies)
+    needed = get_settings().recommendation_min_answers
+    return RecommendationStats(
+        answers=answers,
+        answers_needed=needed,
+        learning_active=answers >= needed,
+        categories_last_30_days=len(recent_categories),
+        strategies=strategies,
+    )
+
+
+def _strategy_stats(strategy: str, outcomes: list[str | None]) -> StrategyStats:
+    liked = outcomes.count("liked")
+    visited = liked + outcomes.count("disliked")
+    return StrategyStats(
+        strategy=strategy,
+        shown=len(outcomes),
+        answered=len(outcomes) - outcomes.count(None),
+        another=outcomes.count("another"),
+        visited=visited,
+        liked=liked,
+        hit_rate=round(liked / visited, 2) if visited else None,
     )
 
 

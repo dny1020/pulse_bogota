@@ -151,6 +151,26 @@ class OutcomeRead(BaseModel):
     next: PickRead | None  # the replacement, only for "another"
 
 
+class StrategyStats(BaseModel):
+    """Results of one way of choosing; compare "thompson" with "control"."""
+
+    strategy: str
+    shown: int
+    answered: int
+    another: int
+    visited: int
+    liked: int
+    hit_rate: float | None  # liked / visited
+
+
+class RecommendationStats(BaseModel):
+    answers: int
+    answers_needed: int
+    learning_active: bool
+    categories_last_30_days: int
+    strategies: list[StrategyStats]
+
+
 # --- anomalies ------------------------------------------------------------
 
 

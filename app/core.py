@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     forecast_min_samples: int = 200
     forecast_model_path: str = "./data/forecast_model.joblib"
 
+    # Answers needed before /discover/pick starts learning which categories are
+    # liked. Until then every eligible place has the same chance.
+    recommendation_min_answers: int = 30
+
     # Weekly Google Places refresh to keep ratings (popularity/discovery) fresh.
     google_refresh_enabled: bool = True
 
