@@ -79,48 +79,35 @@ uv version --bump patch                                             # then commi
 
 ## Docker
 
-Compose runs two containers: the **api** and **PostgreSQL** (`db`). Set
-`POSTGRES_PASSWORD` in `.env` first (see `.env.example`), then:
+The repo has no Compose file. To try the image locally with SQLite:
 
 ```bash
-docker compose up --build -d
-docker compose logs -f
-docker compose down
+docker build -t pulse_bogota .
+docker run --rm -p 8000:8000 pulse_bogota
 ```
 
-PostgreSQL data lives on the `pulse_pgdata` named volume, so the database
-**and all History survive** restarts and image rebuilds. API keys and
-`POSTGRES_PASSWORD` are read from `.env`; the api container waits for the db
-healthcheck before starting.
+The database lives inside that container and is lost when it stops. For
+PostgreSQL, pass `DATABASE_URL`
+(`postgresql+psycopg://user:password@host:5432/dbname`).
 
 Outside Docker (bare `uvicorn --reload` and the test suite) the app defaults
 to SQLite — no PostgreSQL needed for local development. The models and queries
 are dialect-neutral, so both engines behave the same.
 
-## Deployment (next phase)
+## Deployment
 
-Target: **Raspberry Pi 4 (arm64)** pulling a prebuilt image, with CI/CD on
-GitHub.
+The app is not deployed right now. The target is a **Raspberry Pi (arm64)** that
+only pulls the prebuilt image, never builds it.
 
-- The image is **architecture-agnostic** (`python:3.13-slim` + the multi-arch
-  `uv` image), so CI builds it for `linux/arm64` with `docker buildx` and pushes
-  to GitHub Container Registry (GHCR).
-- The Pi never builds — it only pulls. Point Compose at the registry image and
-  pull the new tag:
-
-  ```bash
-  export PULSE_IMAGE=ghcr.io/dny1020/pulse_bogota:latest
-  docker compose pull && docker compose up -d
-  ```
-
-- `docker-compose.yml` already reads `PULSE_IMAGE` (defaults to a local build
-  tag) and defines a `/health` healthcheck for safe rollouts.
+- On every push to `main`, CI tests and then publishes a multi-arch image
+  (amd64 + arm64) to `ghcr.io/dny1020/pulse_bogota`.
 - Deployment is manual by design: the production `compose.yaml` and `.env` live
   only on the Pi (`/opt/pulse_bogota/`) and are copied over with `scp` when they
-  change. After CI publishes a new image, deploy with
+  change. They have to be created again; the last production version is in git:
+  `git show 3382c9e^:infra/compose.yaml`.
+- With both files in place, deploy with
   `docker compose pull && docker compose up -d` on the Pi.
 - Backups are manual too:
   `docker exec pulse-db pg_dump -U pulse pulse | gzip > backup.sql.gz`.
 
-See `CLAUDE.md` for architecture and conventions, `SPEC.md` for the product
-spec (as built), and `plan.md` for future work.
+See `CLAUDE.md` for architecture and conventions.

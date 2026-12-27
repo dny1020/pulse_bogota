@@ -3,7 +3,7 @@
 FastAPI backend (no frontend) that finds **quiet, interesting places in Bogotá**
 without counting people. Two numbers per place: **Activity Score** (0–100, from
 traffic + weather + events + popularity) and **Discovery Score** (rewards calm,
-well-rated, little-known spots). Product spec: `SPEC.md`. Future work: `plan.md`.
+well-rated, little-known spots).
 
 Stack: Python 3.13 · FastAPI · Pydantic v2 · SQLAlchemy 2 · PostgreSQL (prod) /
 SQLite (dev + tests) · httpx · APScheduler · structlog · pytest · Ruff (lint + format) · Pyright.
@@ -109,10 +109,12 @@ attributes; a direct function import would bind the original and bypass the patc
   `response_model`, sessions via `Depends(get_db)`. `Depends()`/`Query()` in
   argument defaults is intentional (Ruff `extend-immutable-calls`).
 - **Deploy is manual by design**: CI on push to `main` tests then publishes the
-  image to GHCR; on the Raspberry Pi, `compose.yaml` + `.env` live only in
-  `/opt/pulse_bogota/` (copy with `scp` when they change) and deploying is
+  image to GHCR. Not deployed right now: the Raspberry Pi setup was retired.
+  When deployed, `compose.yaml` + `.env` live only in `/opt/pulse_bogota/` on
+  the Pi (copy with `scp` when they change) and deploying is
   `docker compose pull && docker compose up -d`. Backups: manual `pg_dump`.
-  Local Docker: `docker compose up --build -d` (api + PostgreSQL 17).
+  The repo has no Compose file; the last production one is
+  `git show 3382c9e^:infra/compose.yaml` (PostgreSQL 17).
 - Version has a single source: `pyproject.toml` (read with `tomllib` in
   `app/__init__.py`). Release with `uv version --bump patch` + git tag.
 - **Out of scope unless asked:** frontend, auth, Redis/Celery, caching layer,
