@@ -23,12 +23,13 @@ from zoneinfo import ZoneInfo
 import joblib
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error
-from sqlalchemy import desc, func, select
+from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import collectors, engine
 from app.core import Settings, get_logger, get_settings
-from app.database import Feedback, History, Place
+from app.database import Feedback, History, Place, Recommendation
 from app.schemas import (
     ActivityRead,
     AnomalyPoint,
@@ -36,6 +37,7 @@ from app.schemas import (
     DiscoveryRecommendation,
     ForecastPoint,
     ForecastResponse,
+    PickRead,
     PlaceCreate,
     PlaceUpdate,
 )
@@ -416,6 +418,216 @@ def discover_surprise(
     recs = [_recommend(db, p, "Step out of your routine") for p in chosen[:limit]]
     _log_request("surprise", recs, city=city, limit=limit)
     return recs
+
+
+# --- pick: one place per time slot, and what happened with it --------------
+
+_SHOWN_COOLDOWN = timedelta(days=7)
+_VISITED_COOLDOWN = timedelta(days=30)
+_VISITED_OUTCOMES = {"liked", "disliked"}
+
+# A place counts as busy when its average for this hour and weekday is above the
+# "Moderate" band. Eight readings are two weeks of 15-minute scoring runs.
+_BUSY_ABOVE = 60
+_BUSY_MIN_READINGS = 8
+_BUSY_LOOKBACK_WEEKS = 8
+
+
+def current_pick(
+    db: Session,
+    *,
+    origin: tuple[float, float] | None = None,
+    max_distance_km: float = 8.0,
+    now: datetime | None = None,
+) -> Recommendation | None:
+    """Return the pick of the current slot, creating it when there is none.
+
+    Asking again within the slot returns the same row, because a widget reloads
+    on its own schedule. The exception is a location that leaves an unanswered
+    pick out of range: it is replaced. The location is not stored.
+
+    Args:
+        db: Database session.
+        origin: ``(latitude, longitude)`` of the user, or ``None`` to skip the
+            distance filter.
+        max_distance_km: Distance limit applied when ``origin`` is given.
+        now: Current time; defaults to the clock.
+
+    Returns:
+        The current recommendation, or ``None`` when no place qualifies.
+    """
+    now = _to_bogota(now or datetime.now(UTC))
+    slot, start, _ = engine.slot_for(now)
+    slot_start = start.astimezone(UTC)
+
+    current = _latest_attempt(db, slot_start)
+    if current is not None and current.outcome != "another":
+        was_answered = current.outcome is not None
+        if was_answered or _is_within(current.place, origin, max_distance_km):
+            return current
+
+    places = [
+        place
+        for place in db.scalars(select(Place))
+        if engine.is_open_in_slot(place.category, slot)
+        and (current is None or place.id != current.place_id)
+        and _is_within(place, origin, max_distance_km)
+    ]
+    choice = _choose_place(db, places, now)
+    if choice is None:
+        return None
+
+    place, strategy, probability = choice
+    record = Recommendation(
+        place_id=place.id,
+        slot=slot,
+        slot_start=slot_start,
+        attempt=current.attempt + 1 if current else 1,
+        strategy=strategy,
+        selection_probability=probability,
+        activity_score=_activity_for(db, place),
+        created_at=now.astimezone(UTC),
+    )
+    return _save_pick(db, record, slot_start)
+
+
+def _is_within(place: Place, origin: tuple[float, float] | None, max_distance_km: float) -> bool:
+    """Whether the place is in range; always true without a location."""
+    if origin is None:
+        return True
+    return _haversine_km(*origin, place.latitude, place.longitude) <= max_distance_km
+
+
+def _latest_attempt(db: Session, slot_start: datetime) -> Recommendation | None:
+    stmt = (
+        select(Recommendation)
+        .where(Recommendation.slot_start == slot_start)
+        .order_by(desc(Recommendation.attempt))
+        .limit(1)
+    )
+    return db.scalars(stmt).first()
+
+
+def _save_pick(db: Session, record: Recommendation, slot_start: datetime) -> Recommendation | None:
+    """Store the pick; if a simultaneous request got there first, return that one."""
+    db.add(record)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return _latest_attempt(db, slot_start)
+    db.refresh(record)
+    log.info("pick_created", place_id=record.place_id, slot=record.slot, strategy=record.strategy)
+    return record
+
+
+def _choose_place(
+    db: Session, places: list[Place], now: datetime
+) -> tuple[Place, str, float] | None:
+    """Choose among ``places``; returns ``(place, strategy, probability)``.
+
+    Uniform among the places that are not busy nor on cooldown. When every one
+    is on cooldown, the least recently shown wins. Busy and disliked places are
+    never chosen, even if that leaves no option.
+    """
+    disliked, on_cooldown, last_shown = _pick_history(db, now)
+    excluded = disliked | _busy_place_ids(db, now)
+    pool = [place for place in places if place.id not in excluded]
+    if not pool:
+        return None
+
+    fresh = [place for place in pool if place.id not in on_cooldown]
+    if fresh:
+        return random.choice(fresh), "uniform", 1 / len(fresh)
+    return min(pool, key=lambda place: last_shown[place.id]), "least_recent", 1.0
+
+
+def _pick_history(db: Session, now: datetime) -> tuple[set[int], set[int], dict[int, datetime]]:
+    """Return disliked place ids, ids on cooldown and when each was last shown."""
+    disliked: set[int] = set()
+    on_cooldown: set[int] = set()
+    last_shown: dict[int, datetime] = {}
+    for row in db.scalars(select(Recommendation).order_by(Recommendation.created_at)):
+        shown_at = _to_bogota(row.created_at)
+        last_shown[row.place_id] = shown_at
+        if row.outcome == "disliked":
+            disliked.add(row.place_id)
+        visited_at = _to_bogota(row.outcome_at) if row.outcome_at else shown_at
+        was_visited = row.outcome in _VISITED_OUTCOMES
+        if now - shown_at < _SHOWN_COOLDOWN or (
+            was_visited and now - visited_at < _VISITED_COOLDOWN
+        ):
+            on_cooldown.add(row.place_id)
+    return disliked, on_cooldown, last_shown
+
+
+def _busy_place_ids(db: Session, now: datetime) -> set[int]:
+    """Places that are usually busy at this hour and weekday.
+
+    Only readings with traffic count: without it the score is mostly weather,
+    and every place looks busy on a sunny day.
+    """
+    hour = now.replace(minute=0, second=0, microsecond=0).astimezone(UTC)
+    starts = [hour - timedelta(weeks=week) for week in range(1, _BUSY_LOOKBACK_WEEKS + 1)]
+    same_hour = or_(
+        *(
+            and_(History.created_at >= start, History.created_at < start + timedelta(hours=1))
+            for start in starts
+        )
+    )
+    stmt = (
+        select(History.place_id)
+        .where(same_hour, History.traffic_score.is_not(None))
+        .group_by(History.place_id)
+        .having(
+            func.count() >= _BUSY_MIN_READINGS,
+            func.avg(History.activity_score) > _BUSY_ABOVE,
+        )
+    )
+    return set(db.scalars(stmt))
+
+
+def read_pick(db: Session, record: Recommendation) -> PickRead:
+    """Build the response for a pick, with the place's latest activity."""
+    history = latest_history(db, record.place_id)
+    _, _, expires_at = engine.slot_for(_to_bogota(record.slot_start))
+    details = _recommend(db, record.place, "Picked for this part of the day")
+    return PickRead.model_validate(
+        {
+            **details.model_dump(),
+            "recommendation_id": record.id,
+            "slot": record.slot,
+            "expires_at": expires_at,
+            "data_at": _to_bogota(history.created_at) if history else None,
+            "outcome": record.outcome,
+        }
+    )
+
+
+def get_recommendation(db: Session, recommendation_id: int) -> Recommendation | None:
+    """Return a recommendation by id, or ``None``."""
+    return db.get(Recommendation, recommendation_id)
+
+
+def record_outcome(
+    db: Session, record: Recommendation, outcome: str, *, now: datetime | None = None
+) -> bool:
+    """Store what happened with a recommendation.
+
+    A visit ("liked"/"disliked") replaces an earlier "going" or "another", but
+    never the other way round.
+
+    Returns:
+        ``False`` when the outcome was rejected because a visit is on record.
+    """
+    if record.outcome in _VISITED_OUTCOMES and outcome not in _VISITED_OUTCOMES:
+        return False
+    if record.outcome != outcome:
+        record.outcome = outcome
+        record.outcome_at = (now or datetime.now(UTC)).astimezone(UTC)
+        db.commit()
+        db.refresh(record)
+    return True
 
 
 # --- forecasting: baseline profile now, trained model when data allows -----

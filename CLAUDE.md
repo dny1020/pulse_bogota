@@ -91,6 +91,15 @@ attributes; a direct function import would bind the original and bypass the patc
   persisted). The OSM importer (`fetch_osm_places` + `import_osm_places`)
   discovers new places via Overpass — weekly job + `POST /importer/osm`,
   idempotent upsert on `Place.osm_id`.
+- `GET /discover/pick` returns one place per Bogotá time slot (morning 6–12,
+  afternoon 12–18, night 18–6) and **creates the row if missing**, so repeated
+  widget reloads get the same pick. `Recommendation` is unique on
+  (`slot_start`, `attempt`); "another" adds the next attempt. Rules live in
+  `services._choose_place`: category hours, distance, cooldown (7 days shown,
+  30 visited, never if disliked) and places usually busy at this hour (only
+  with traffic data). Only the cooldown is relaxed; otherwise it is a 404. A
+  location that leaves an unanswered pick out of range replaces it. The user's
+  location is never stored.
 - `/nearby` = SQL bounding-box prefilter + Python haversine. No PostGIS.
 
 ## Rules & gotchas

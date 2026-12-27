@@ -22,6 +22,9 @@ from app.schemas import (
     ForecastResponse,
     HistoryRead,
     OsmImportResult,
+    OutcomeCreate,
+    OutcomeRead,
+    PickRead,
     PlaceCreate,
     PlaceRead,
     PlaceUpdate,
@@ -38,6 +41,7 @@ top_router = APIRouter(prefix="/top", tags=["top"])
 engine_router = APIRouter(prefix="/engine", tags=["engine"])
 collector_router = APIRouter(prefix="/collector", tags=["collectors"])
 discover_router = APIRouter(prefix="/discover", tags=["discover"])
+recommendations_router = APIRouter(prefix="/recommendations", tags=["recommendations"])
 importer_router = APIRouter(prefix="/importer", tags=["importer"])
 feedback_router = APIRouter(prefix="/feedback", tags=["feedback"])
 
@@ -53,6 +57,7 @@ ALL_ROUTERS = (
     engine_router,
     collector_router,
     discover_router,
+    recommendations_router,
     importer_router,
     feedback_router,
 )
@@ -271,6 +276,56 @@ def discover_surprise(
 ) -> DiscoverResponse:
     recs = services.discover_surprise(db, city=city, limit=limit, seed=seed)
     return DiscoverResponse(recommendations=recs)
+
+
+def _origin(
+    lat: float | None = Query(None, ge=-90, le=90),
+    lon: float | None = Query(None, ge=-180, le=180),
+) -> tuple[float, float] | None:
+    """The user's optional location; half a location is a client error."""
+    if lat is None and lon is None:
+        return None
+    if lat is None or lon is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Send both lat and lon")
+    return lat, lon
+
+
+@discover_router.get("/pick", response_model=PickRead)
+def discover_pick(
+    origin: tuple[float, float] | None = Depends(_origin),
+    max_distance_km: float = Query(8, gt=0, le=50),
+    db: Session = Depends(get_db),
+) -> PickRead:
+    """The place picked for this part of the day; the same one until it expires."""
+    record = services.current_pick(db, origin=origin, max_distance_km=max_distance_km)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No place matches right now")
+    return services.read_pick(db, record)
+
+
+@recommendations_router.post("/{recommendation_id}/outcome", response_model=OutcomeRead)
+def create_outcome(
+    recommendation_id: int,
+    payload: OutcomeCreate,
+    origin: tuple[float, float] | None = Depends(_origin),
+    max_distance_km: float = Query(8, gt=0, le=50),
+    db: Session = Depends(get_db),
+) -> OutcomeRead:
+    """Record what happened with a pick; "another" also returns a new one."""
+    record = services.get_recommendation(db, recommendation_id)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Recommendation not found")
+    if not services.record_outcome(db, record, payload.outcome):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This visit was already rated")
+
+    replacement = None
+    if payload.outcome == "another":
+        replacement = services.current_pick(db, origin=origin, max_distance_km=max_distance_km)
+    return OutcomeRead(
+        recommendation_id=recommendation_id,
+        outcome=payload.outcome,
+        next=services.read_pick(db, replacement) if replacement else None,
+    )
 
 
 # --- engine & collectors (manual triggers / diagnostics) ------------------

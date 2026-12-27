@@ -14,7 +14,17 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, create_engine, func, select
+from sqlalchemy import (
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    create_engine,
+    func,
+    select,
+)
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -92,6 +102,9 @@ class Place(Base):
     feedback: Mapped[list[Feedback]] = relationship(
         back_populates="place", cascade="all, delete-orphan"
     )
+    recommendations: Mapped[list[Recommendation]] = relationship(
+        back_populates="place", cascade="all, delete-orphan"
+    )
 
 
 class History(Base):
@@ -149,6 +162,37 @@ class Feedback(Base):
     )
 
     place: Mapped[Place] = relationship(back_populates="feedback")
+
+
+class Recommendation(Base):
+    """One place picked for a time slot, and how it turned out.
+
+    ``attempt`` grows when the user asks for another place, so the current pick
+    of a slot is its highest attempt. The unique constraint stops two
+    simultaneous requests from creating two picks.
+    """
+
+    __tablename__ = "recommendations"
+    __table_args__ = (
+        UniqueConstraint("slot_start", "attempt", name="uq_recommendations_slot_attempt"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    place_id: Mapped[int] = mapped_column(ForeignKey("places.id", ondelete="CASCADE"), index=True)
+    slot: Mapped[str] = mapped_column(String(20))
+    slot_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempt: Mapped[int] = mapped_column(Integer)
+    # How it was chosen, and how likely that choice was: needed later to
+    # compare learned weights against plain chance.
+    strategy: Mapped[str] = mapped_column(String(20))
+    selection_probability: Mapped[float] = mapped_column(Float)
+    activity_score: Mapped[int | None] = mapped_column(Integer, default=None)
+    # "going" / "liked" / "disliked" / "another" (validated at the API layer).
+    outcome: Mapped[str | None] = mapped_column(String(20), default=None)
+    outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    place: Mapped[Place] = relationship(back_populates="recommendations")
 
 
 # --- seed -----------------------------------------------------------------

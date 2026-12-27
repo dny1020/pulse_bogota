@@ -40,3 +40,24 @@ def test_discover_surprise_mixes_categories(
     recs = seeded_client.get("/discover/surprise", params={"seed": 1}).json()["recommendations"]
     categories = [rec["category"] for rec in recs]
     assert len(categories) == len(set(categories))
+
+
+def test_discover_response_shape_is_stable(
+    seeded_client: TestClient, offline_collectors: None
+) -> None:
+    """Regression: existing clients rely on exactly these fields."""
+    for kind in ("quiet", "hidden", "random", "surprise"):
+        body = seeded_client.get(f"/discover/{kind}", params={"limit": 1}).json()
+        assert set(body) == {"recommendations"}
+        assert set(body["recommendations"][0]) == {
+            "id",
+            "name",
+            "category",
+            "address",
+            "coordinates",
+            "maps_url",
+            "activity_score",
+            "discovery_score",
+            "confidence",
+            "reason",
+        }

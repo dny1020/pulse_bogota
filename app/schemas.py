@@ -126,6 +126,31 @@ class DiscoverResponse(BaseModel):
     recommendations: list[DiscoveryRecommendation]
 
 
+class PickRead(DiscoveryRecommendation):
+    """The pick of the current slot. ``id`` is the place, as in ``/discover/*``."""
+
+    recommendation_id: int
+    slot: Literal["morning", "afternoon", "night"]
+    expires_at: datetime
+    data_at: datetime | None  # when activity_score was measured
+    outcome: str | None
+
+
+Outcome = Literal["going", "liked", "disliked", "another"]
+
+
+class OutcomeCreate(BaseModel):
+    """What happened with a recommendation."""
+
+    outcome: Outcome
+
+
+class OutcomeRead(BaseModel):
+    recommendation_id: int
+    outcome: Outcome
+    next: PickRead | None  # the replacement, only for "another"
+
+
 # --- anomalies ------------------------------------------------------------
 
 

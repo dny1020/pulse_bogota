@@ -56,6 +56,8 @@ quiet café can rank above a crowded landmark.
 | POST | `/collector/{weather,traffic,events,air,google}` | Run one collector |
 | POST | `/importer/osm` | Discover & store new places from OpenStreetMap |
 | GET | `/discover/{quiet,hidden,random,surprise}` | Discovery engine |
+| GET | `/discover/pick?lat&lon&max_distance_km` | One place for this part of the day (location optional) |
+| POST | `/recommendations/{id}/outcome` | Rate a pick: `going`, `liked`, `disliked` or `another` |
 
 Air quality (Open-Meteo, keyless) is informative only: it never joins the
 activity blend, but its raw values (PM2.5, European AQI) are stored per scoring

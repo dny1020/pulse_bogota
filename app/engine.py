@@ -7,7 +7,7 @@ feature builder feeds both the baseline and the optional trained model.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import holidays
 
@@ -160,6 +160,45 @@ def compute_discovery(
 
     score = 0.40 * calmness + 0.25 * rating_norm + 0.25 * obscurity + 0.10 * category_bonus
     return round(_clamp(score))
+
+
+# --- time slots -----------------------------------------------------------
+
+# Slots in which a category is reasonably open. An approximation: we do not
+# store real opening hours. Categories not listed are allowed at any time.
+_CATEGORY_SLOTS: dict[str, set[str]] = {
+    "trail": {"morning"},
+    "park": {"morning", "afternoon"},
+    "garden": {"morning", "afternoon"},
+    "viewpoint": {"morning", "afternoon"},
+    "museum": {"morning", "afternoon"},
+    "library": {"morning", "afternoon"},
+    "bookstore": {"morning", "afternoon"},
+    "cultural_center": {"morning", "afternoon"},
+    "market": {"morning", "afternoon"},
+}
+
+
+def slot_for(moment: datetime) -> tuple[str, datetime, datetime]:
+    """Return the ``(name, start, end)`` of the slot that contains ``moment``.
+
+    Morning starts at 6:00, afternoon at 12:00 and night at 18:00, so the small
+    hours belong to the previous evening. ``moment`` must be in Bogotá time.
+    """
+    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    if moment.hour < 6:
+        return "night", midnight - timedelta(hours=6), midnight + timedelta(hours=6)
+    if moment.hour < 12:
+        return "morning", midnight + timedelta(hours=6), midnight + timedelta(hours=12)
+    if moment.hour < 18:
+        return "afternoon", midnight + timedelta(hours=12), midnight + timedelta(hours=18)
+    return "night", midnight + timedelta(hours=18), midnight + timedelta(hours=30)
+
+
+def is_open_in_slot(category: str, slot: str) -> bool:
+    """Whether places of ``category`` are reasonably open during ``slot``."""
+    slots = _CATEGORY_SLOTS.get(category.lower())
+    return slots is None or slot in slots
 
 
 # --- forecasting ----------------------------------------------------------
