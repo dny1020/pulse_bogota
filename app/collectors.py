@@ -1,4 +1,4 @@
-"""External data collectors: weather, traffic, events, air, Google and OSM.
+"""External data collectors: weather, traffic, buses, events, air, Google and OSM.
 
 Each collector has one responsibility and never calls another. The signal
 collectors (weather/traffic/events/air) return a reading dataclass with a
@@ -7,15 +7,20 @@ the score for the diagnostic endpoints.
 
 **Graceful degradation is the contract**: when an API key is missing or a
 request fails the collector returns ``None`` and the engine renormalises the
-remaining weights. Only Open-Meteo (weather, air) works with no key.
+remaining weights. Open-Meteo (weather, air) and TransMilenio (buses) need no key.
 """
 
 from __future__ import annotations
 
+import math
+import statistics
+import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
+from google.protobuf.message import DecodeError
+from google.transit import gtfs_realtime_pb2
 
 from app import __version__
 from app.core import get_logger, get_settings
@@ -272,6 +277,157 @@ def fetch_traffic_score(place: Place) -> float | None:
     """Return only the 0-100 traffic sub-score (diagnostic endpoints)."""
     reading = fetch_traffic(place)
     return reading.score if reading else None
+
+
+# --- buses (TransMilenio GTFS-Realtime, no key) ----------------------------
+
+# Informative only, like air quality: stored raw in History to be compared with
+# TomTom before it is allowed anywhere near the activity blend. The speed
+# includes stops and traffic lights, so it is only comparable with the same
+# place at other times, never with TomTom's free-flow speed.
+_BUS_POSITIONS_URL = "https://gtfs.transmilenio.gov.co/positions.pb"
+_BUS_RADIUS_KM = 0.5
+_BUS_SAMPLE_GAP_SECONDS = 60
+_BUS_SAMPLE_MAX_AGE = timedelta(minutes=15)
+_BUS_POSITION_MAX_AGE_SECONDS = 300
+# A faster "bus" is a GPS jump, not a bus.
+_BUS_MAX_SPEED_KMH = 100.0
+
+
+@dataclass
+class BusPosition:
+    """Where one bus was, and when (Unix seconds)."""
+
+    latitude: float
+    longitude: float
+    timestamp: int
+
+
+@dataclass
+class BusMovement:
+    """Latest position of one bus and its speed since the previous one."""
+
+    latitude: float
+    longitude: float
+    speed_kmh: float
+
+
+@dataclass
+class BusReading:
+    """Buses around a place: how many, and their median speed."""
+
+    bus_count: int
+    speed_kmh: float | None = None
+
+
+# Last citywide sample (when it was taken, every bus that reported twice).
+# Per-process, like the traffic cache.
+_bus_sample: tuple[datetime, list[BusMovement]] | None = None
+
+
+def reset_bus_sample() -> None:
+    """Drop the last bus sample."""
+    global _bus_sample
+    _bus_sample = None
+
+
+def sample_buses() -> int:
+    """Refresh the citywide bus sample and return how many buses it holds.
+
+    The feed carries no speed, so it is downloaded twice and the speed comes
+    from the distance between both positions. This **blocks for a minute**:
+    call it from the scheduler only, never from a request.
+    """
+    global _bus_sample
+    reset_bus_sample()
+    before = _fetch_bus_positions()
+    if not before:
+        return 0
+    time.sleep(_BUS_SAMPLE_GAP_SECONDS)
+    after = _fetch_bus_positions()
+    if not after:
+        return 0
+
+    movements = bus_movements(before, after)
+    if not movements:
+        # Same positions twice: the feed is frozen. Not the same as "no buses".
+        log.warning("bus_feed_not_updating")
+        return 0
+    _bus_sample = (datetime.now(UTC), movements)
+    return len(movements)
+
+
+def fetch_buses(place: Place) -> BusReading | None:
+    """Return the buses around a place, or ``None`` without a recent sample.
+
+    Only reads the sample left by ``sample_buses``; it never hits the network.
+    A count of 0 means the feed worked and no bus was near.
+    """
+    if _bus_sample is None:
+        return None
+    sampled_at, movements = _bus_sample
+    if datetime.now(UTC) - sampled_at > _BUS_SAMPLE_MAX_AGE:
+        return None
+
+    speeds = [
+        bus.speed_kmh
+        for bus in movements
+        if _distance_km(place.latitude, place.longitude, bus.latitude, bus.longitude)
+        <= _BUS_RADIUS_KM
+    ]
+    return BusReading(
+        bus_count=len(speeds),
+        speed_kmh=round(statistics.median(speeds), 2) if speeds else None,
+    )
+
+
+def bus_movements(
+    before: dict[str, BusPosition], after: dict[str, BusPosition]
+) -> list[BusMovement]:
+    """Compute the speed of every bus that moved on in time between samples (pure)."""
+    movements: list[BusMovement] = []
+    for bus_id, current in after.items():
+        previous = before.get(bus_id)
+        if previous is None or current.timestamp <= previous.timestamp:
+            continue
+        distance = _distance_km(
+            previous.latitude, previous.longitude, current.latitude, current.longitude
+        )
+        speed = distance / (current.timestamp - previous.timestamp) * 3600
+        if speed <= _BUS_MAX_SPEED_KMH:
+            movements.append(BusMovement(current.latitude, current.longitude, speed))
+    return movements
+
+
+def _fetch_bus_positions() -> dict[str, BusPosition] | None:
+    """Download the current position of every bus, keyed by vehicle id."""
+    feed = gtfs_realtime_pb2.FeedMessage()
+    try:
+        resp = httpx.get(_BUS_POSITIONS_URL, timeout=get_settings().http_timeout_seconds)
+        resp.raise_for_status()
+        feed.ParseFromString(resp.content)
+    except (httpx.HTTPError, DecodeError) as exc:
+        log.warning("bus_collector_failed", error=str(exc))
+        return None
+
+    oldest = datetime.now(UTC).timestamp() - _BUS_POSITION_MAX_AGE_SECONDS
+    return {
+        entity.vehicle.vehicle.id: BusPosition(
+            latitude=entity.vehicle.position.latitude,
+            longitude=entity.vehicle.position.longitude,
+            timestamp=entity.vehicle.timestamp,
+        )
+        for entity in feed.entity
+        if entity.HasField("vehicle") and entity.vehicle.timestamp >= oldest
+    }
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Flat-earth distance in km: exact enough within one city, and cheap."""
+    km_per_degree = 111.2
+    dlat = (lat2 - lat1) * km_per_degree
+    dlon = (lon2 - lon1) * km_per_degree * math.cos(math.radians(lat1))
+    return math.hypot(dlat, dlon)
 
 
 # --- events (Ticketmaster Discovery, key-gated) ---------------------------

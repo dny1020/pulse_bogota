@@ -153,8 +153,9 @@ def score_place(db: Session, place: Place) -> History:
     traffic_reading = collectors.fetch_traffic(place)
     weather_reading = collectors.fetch_weather(place)
     events_reading = collectors.fetch_events(place)
-    # Informative only: air quality never joins the activity blend.
+    # Informative only: air quality and buses never join the activity blend.
     air_reading = collectors.fetch_air(place)
+    bus_reading = collectors.fetch_buses(place)
     social_score = engine.popularity_score(place.rating, place.rating_count)
 
     activity, confidence = engine.compute_activity(
@@ -182,6 +183,8 @@ def score_place(db: Session, place: Place) -> History:
         place_rating_count=place.rating_count,
         pm2_5=air_reading.pm2_5 if air_reading else None,
         european_aqi=air_reading.european_aqi if air_reading else None,
+        bus_speed_kmh=bus_reading.speed_kmh if bus_reading else None,
+        bus_count=bus_reading.bus_count if bus_reading else None,
         confidence=confidence,
     )
     db.add(record)

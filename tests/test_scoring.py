@@ -65,6 +65,8 @@ def test_raw_signals_persisted_in_history(
     # Raw values from the (patched) air reading.
     assert record.pm2_5 == 12.5
     assert record.european_aqi == 30.0
+    assert record.bus_speed_kmh == 13.5
+    assert record.bus_count == 7
 
 
 def test_disabled_collectors_return_none(

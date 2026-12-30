@@ -30,7 +30,7 @@ Always `uv run …` from the repo root: the app is not an installed package
 ```
 core.py       Settings + logging          database.py  engine/session, models, seed, run_migrations
 schemas.py    all Pydantic models         engine.py    pure scoring + forecast baseline (no I/O)
-collectors.py weather/traffic/events/google/air/osm    services.py  all business logic
+collectors.py weather/traffic/buses/events/google/air/osm    services.py  all business logic
 api.py        every router (ALL_ROUTERS)  scheduler.py APScheduler jobs      main.py  app + lifespan
 ```
 
@@ -58,6 +58,12 @@ attributes; a direct function import would bind the original and bypass the patc
   is the backstop — once spent, traffic returns `None` (logs
   `traffic_budget_exhausted`) instead of burning quota on 403s. Growing the
   catalogue means raising the cache window, not the budget.
+- **Buses** (TransMilenio GTFS-RT, keyless) are informative only, like air:
+  `bus_speed_kmh` (median) and `bus_count` within 500 m go to History, to be
+  compared with TomTom before joining the blend. The feed has no speed, so
+  `sample_buses` downloads it twice, 60 s apart: it blocks, so only the scheduler
+  job calls it. `fetch_buses` just reads that sample (`None` if older than 15 min).
+  The speed includes stops: compare it with the same place, not with free flow.
 - `engine.py` is pure (no I/O). Weights: traffic .40 / weather .25 /
   events .20 / popularity .15. Missing signals → renormalise weights and lower
   `confidence`. **Graceful degradation is the core design.**

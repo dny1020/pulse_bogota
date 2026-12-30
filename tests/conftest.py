@@ -35,11 +35,13 @@ def example_env_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def clean_traffic_cache() -> Iterator[None]:
-    """Keep the module-level traffic cache and budget from leaking across tests."""
+def clean_collector_caches() -> Iterator[None]:
+    """Keep the module-level traffic and bus caches from leaking across tests."""
     collectors.reset_traffic_cache()
+    collectors.reset_bus_sample()
     yield
     collectors.reset_traffic_cache()
+    collectors.reset_bus_sample()
 
 
 @pytest.fixture
@@ -103,4 +105,7 @@ def offline_collectors(monkeypatch: pytest.MonkeyPatch) -> None:
         collectors,
         "fetch_air",
         lambda place: collectors.AirReading(score=70.0, pm2_5=12.5, european_aqi=30.0),
+    )
+    monkeypatch.setattr(
+        collectors, "fetch_buses", lambda place: collectors.BusReading(bus_count=7, speed_kmh=13.5)
     )

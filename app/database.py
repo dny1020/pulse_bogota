@@ -135,6 +135,8 @@ class History(Base):
     place_rating_count: Mapped[int | None] = mapped_column(Integer, default=None)
     pm2_5: Mapped[float | None] = mapped_column(Float, default=None)
     european_aqi: Mapped[float | None] = mapped_column(Float, default=None)
+    bus_speed_kmh: Mapped[float | None] = mapped_column(Float, default=None)
+    bus_count: Mapped[int | None] = mapped_column(Integer, default=None)
 
     confidence: Mapped[float] = mapped_column(Float)
     created_at: Mapped[datetime] = mapped_column(

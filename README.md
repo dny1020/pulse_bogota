@@ -29,7 +29,7 @@ The **activity score** is a weighted blend: `traffic 40% · weather 25% · event
 20% · popularity 15%`. Collectors call real APIs and **degrade gracefully**: if
 an API key is missing or a request fails, that signal is dropped, the remaining
 weights are renormalised, and `confidence` (share of weight available) drops.
-Only Open-Meteo (weather) works with no key; add `TOMTOM_API_KEY`,
+Open-Meteo (weather, air) and TransMilenio (buses) work with no key; add `TOMTOM_API_KEY`,
 `TICKETMASTER_API_KEY` and/or `GOOGLE_PLACES_API_KEY` to `.env` to enable the
 rest. Events counts Ticketmaster events starting near each place within the
 next `EVENTS_WINDOW_HOURS` (default 24h, radius `EVENTS_RADIUS_KM`, default
@@ -59,6 +59,9 @@ quiet café can rank above a crowded landmark.
 | GET | `/discover/pick?lat&lon&max_distance_km` | One place for this part of the day (location optional) |
 | POST | `/recommendations/{id}/outcome` | Rate a pick: `going`, `liked`, `disliked` or `another` |
 | GET | `/recommendations/stats` | Results per strategy: learned picks vs. chance |
+
+Nearby buses (TransMilenio GTFS-Realtime, keyless) are recorded in the history
+on every scheduled run and do not affect the score yet.
 
 Air quality (Open-Meteo, keyless) is informative only: it never joins the
 activity blend, but its raw values (PM2.5, European AQI) are stored per scoring
