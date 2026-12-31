@@ -63,6 +63,7 @@ attributes; a direct function import would bind the original and bypass the patc
   compared with TomTom before joining the blend. The feed has no speed, so
   `sample_buses` downloads it twice, 60 s apart: it blocks, so only the scheduler
   job calls it. `fetch_buses` just reads that sample (`None` if older than 15 min).
+  Count 0 = feed alive, no buses (normal at night); `None` = feed down or frozen.
   The speed includes stops: compare it with the same place, not with free flow.
 - **Noise** (`Place.noise_db`, city noise map 2018-2021, keyless) is static
   metadata: median of the bands within 50 m (a single point is unreliable). It is

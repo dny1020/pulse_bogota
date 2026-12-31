@@ -25,10 +25,11 @@ def _place(latitude: float = 4.6) -> Place:
     return Place(id=1, name="Test", category="park", latitude=latitude, longitude=-74.07)
 
 
-def _feed(buses: dict[str, tuple[float, float]]) -> bytes:
+def _feed(buses: dict[str, tuple[float, float]], feed_age: float = 0) -> bytes:
     """Build a feed from ``{bus id: (latitude, age in seconds)}``."""
     feed = gtfs_realtime_pb2.FeedMessage()
     feed.header.gtfs_realtime_version = "2.0"
+    feed.header.timestamp = int(time.time() - feed_age)
     for bus_id, (latitude, age) in buses.items():
         entity = feed.entity.add()
         entity.id = bus_id
@@ -89,20 +90,24 @@ def test_no_bus_nearby_is_zero_not_missing(monkeypatch: pytest.MonkeyPatch) -> N
     assert reading == collectors.BusReading(bus_count=0, speed_kmh=None)
 
 
-def test_old_positions_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
-    _serve(monkeypatch, _feed({"ghost": (4.6, 3600)}))
+@pytest.mark.parametrize("buses", [{}, {"ghost": (4.6, 3600)}])
+def test_live_feed_without_active_buses_is_zero(
+    monkeypatch: pytest.MonkeyPatch, buses: dict[str, tuple[float, float]]
+) -> None:
+    _serve(monkeypatch, _feed(buses))
     assert collectors.sample_buses() == 0
-    assert collectors.fetch_buses(_place()) is None
+    assert collectors.fetch_buses(_place()) == collectors.BusReading(bus_count=0, speed_kmh=None)
 
 
 def test_frozen_or_broken_feed_drops_the_previous_sample(monkeypatch: pytest.MonkeyPatch) -> None:
     good = (_feed({"a": (4.6, 60)}), _feed({"a": (4.6, 0)}))
     frozen = _feed({"a": (4.6, 30)})
-    for bad in ((frozen, frozen), (b"<html>maintenance</html>",)):
+    outdated = _feed({}, feed_age=3600)
+    for bad in ((frozen, frozen), (outdated,), (b"<html>maintenance</html>",)):
         _serve(monkeypatch, *good)
         assert collectors.sample_buses() == 1
         _serve(monkeypatch, *bad)
-        assert collectors.sample_buses() == 0
+        assert collectors.sample_buses() is None
         assert collectors.fetch_buses(_place()) is None
 
 
@@ -111,7 +116,7 @@ def test_network_error_degrades(monkeypatch: pytest.MonkeyPatch) -> None:
         raise collectors.httpx.HTTPError("network down")
 
     monkeypatch.setattr(collectors.httpx, "get", boom)
-    assert collectors.sample_buses() == 0
+    assert collectors.sample_buses() is None
 
 
 def test_expired_sample_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:

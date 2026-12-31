@@ -289,6 +289,7 @@ _BUS_POSITIONS_URL = "https://gtfs.transmilenio.gov.co/positions.pb"
 _BUS_RADIUS_KM = 0.5
 _BUS_SAMPLE_GAP_SECONDS = 60
 _BUS_SAMPLE_MAX_AGE = timedelta(minutes=15)
+# Applies to the feed as a whole and to each bus in it.
 _BUS_POSITION_MAX_AGE_SECONDS = 300
 # A faster "bus" is a GPS jump, not a bus.
 _BUS_MAX_SPEED_KMH = 100.0
@@ -331,8 +332,11 @@ def reset_bus_sample() -> None:
     _bus_sample = None
 
 
-def sample_buses() -> int:
+def sample_buses() -> int | None:
     """Refresh the citywide bus sample and return how many buses it holds.
+
+    0 means the feed works but no bus is running (late at night); ``None``
+    means the feed failed or is frozen, and there is no sample.
 
     The feed carries no speed, so it is downloaded twice and the speed comes
     from the distance between both positions. This **blocks for a minute**:
@@ -341,18 +345,21 @@ def sample_buses() -> int:
     global _bus_sample
     reset_bus_sample()
     before = _fetch_bus_positions()
+    if before is None:
+        return None
     if not before:
+        _bus_sample = (datetime.now(UTC), [])
         return 0
     time.sleep(_BUS_SAMPLE_GAP_SECONDS)
     after = _fetch_bus_positions()
-    if not after:
-        return 0
+    if after is None:
+        return None
 
     movements = bus_movements(before, after)
     if not movements:
         # Same positions twice: the feed is frozen. Not the same as "no buses".
         log.warning("bus_feed_not_updating")
-        return 0
+        return None
     _bus_sample = (datetime.now(UTC), movements)
     return len(movements)
 
@@ -400,7 +407,11 @@ def bus_movements(
 
 
 def _fetch_bus_positions() -> dict[str, BusPosition] | None:
-    """Download the current position of every bus, keyed by vehicle id."""
+    """Download the current position of every bus, keyed by vehicle id.
+
+    Returns ``None`` when the feed is unavailable or was published too long ago,
+    and an empty dict when it is up to date but has no active bus.
+    """
     feed = gtfs_realtime_pb2.FeedMessage()
     try:
         resp = httpx.get(_BUS_POSITIONS_URL, timeout=get_settings().http_timeout_seconds)
@@ -411,6 +422,9 @@ def _fetch_bus_positions() -> dict[str, BusPosition] | None:
         return None
 
     oldest = datetime.now(UTC).timestamp() - _BUS_POSITION_MAX_AGE_SECONDS
+    if feed.header.timestamp < oldest:
+        log.warning("bus_feed_outdated", published_at=feed.header.timestamp)
+        return None
     return {
         entity.vehicle.vehicle.id: BusPosition(
             latitude=entity.vehicle.position.latitude,
