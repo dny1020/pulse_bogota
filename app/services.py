@@ -84,8 +84,11 @@ def create_place(db: Session, data: PlaceCreate) -> Place:
 
 def update_place(db: Session, place: Place, data: PlaceUpdate) -> Place:
     """Apply a partial update to an existing place."""
+    old_location = (place.latitude, place.longitude)
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(place, field, value)
+    if (place.latitude, place.longitude) != old_location:
+        place.noise_db = None  # looked up again by the next noise job
     db.commit()
     db.refresh(place)
     return place
@@ -287,6 +290,23 @@ def run_google_enrichment(db: Session) -> list[dict[str, object]]:
     return updated
 
 
+def fill_missing_noise(db: Session) -> int:
+    """Look up the noise level of every place without one; return how many got it.
+
+    Commits place by place: the map takes over a second per lookup, and an
+    interrupted run should keep what it already has.
+    """
+    filled = 0
+    for place in list(db.scalars(select(Place).where(Place.noise_db.is_(None)))):
+        noise_db = collectors.fetch_noise(place)
+        if noise_db is None:
+            continue
+        place.noise_db = noise_db
+        db.commit()
+        filled += 1
+    return filled
+
+
 # --- discovery: rank places by how interesting/under-explored they are -----
 
 
@@ -314,7 +334,7 @@ def _recommend(db: Session, place: Place, reason: str) -> DiscoveryRecommendatio
     activity_score = record.activity_score if record else None
     confidence = record.confidence if record else None
     discovery_score = engine.compute_discovery(
-        activity_score, place.rating, place.rating_count, place.category
+        activity_score, place.rating, place.rating_count, place.category, place.noise_db
     )
     return DiscoveryRecommendation(
         id=place.id,
@@ -337,7 +357,11 @@ def _activity_for(db: Session, place: Place) -> int | None:
 
 def _discovery_for(db: Session, place: Place) -> int:
     return engine.compute_discovery(
-        _activity_for(db, place), place.rating, place.rating_count, place.category
+        _activity_for(db, place),
+        place.rating,
+        place.rating_count,
+        place.category,
+        place.noise_db,
     )
 
 
@@ -1150,6 +1174,8 @@ def _upsert_candidate(
         )
 
     if existing is not None:
+        if (existing.latitude, existing.longitude) != (candidate.latitude, candidate.longitude):
+            existing.noise_db = None  # looked up again by the next noise job
         existing.osm_id = candidate.osm_id
         existing.category = candidate.category
         existing.latitude = candidate.latitude

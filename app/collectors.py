@@ -1,4 +1,4 @@
-"""External data collectors: weather, traffic, buses, events, air, Google and OSM.
+"""External data collectors: weather, traffic, buses, events, air, Google, noise and OSM.
 
 Each collector has one responsibility and never calls another. The signal
 collectors (weather/traffic/events/air) return a reading dataclass with a
@@ -7,7 +7,7 @@ the score for the diagnostic endpoints.
 
 **Graceful degradation is the contract**: when an API key is missing or a
 request fails the collector returns ``None`` and the engine renormalises the
-remaining weights. Open-Meteo (weather, air) and TransMilenio (buses) need no key.
+remaining weights. Open-Meteo (weather, air), TransMilenio (buses) and the noise map need no key.
 """
 
 from __future__ import annotations
@@ -567,6 +567,66 @@ def fetch_place_metadata(place: Place) -> dict[str, object] | None:
         "rating": best.get("rating"),
         "rating_count": best.get("user_ratings_total"),
     }
+
+
+# --- noise map (Secretaría de Ambiente, no key, metadata only) ------------
+
+# Like Google this one refreshes place metadata, not an activity sub-score. The
+# map is a static model (2018-2021) of daytime noise on ordinary days, so one
+# lookup per place is enough.
+_NOISE_URL = (
+    "https://mapas.ambientebogota.gov.co/server/rest/services/Calidad_auditiva/"
+    "Mapas_Estrategicos_de_Ruido_de_Bogota_DC__2018_2021/MapServer/1/query"
+)
+_NOISE_RADIUS_METERS = 50
+# The map's open-ended bands ("< 35" and "> 80") are pinned to these limits.
+_NOISE_MIN_DB = 35.0
+_NOISE_MAX_DB = 80.0
+
+
+def fetch_noise(place: Place) -> float | None:
+    """Return the approximate ambient noise in dB(A), or ``None``.
+
+    The map is made of 5 dB bands; the value is the median of those found around
+    the place. ``None`` means the request failed or the area is not mapped.
+    """
+    params: dict[str, str | int] = {
+        "geometry": f"{place.longitude},{place.latitude}",
+        "geometryType": "esriGeometryPoint",
+        "inSR": 4326,
+        "distance": _NOISE_RADIUS_METERS,
+        "units": "esriSRUnit_Meter",
+        "spatialRel": "esriSpatialRelIntersects",
+        "outFields": "db_lo,db_hi",
+        "returnGeometry": "false",
+        "f": "json",
+    }
+    try:
+        resp = httpx.get(_NOISE_URL, params=params, timeout=get_settings().http_timeout_seconds)
+        resp.raise_for_status()
+        # ArcGIS reports its errors with a 200 and no "features" key.
+        features = resp.json()["features"]
+        bands = [
+            (float(feature["attributes"]["db_lo"]), float(feature["attributes"]["db_hi"]))
+            for feature in features
+        ]
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        log.warning("noise_collector_failed", place_id=place.id, error=str(exc))
+        return None
+    return noise_from_bands(bands)
+
+
+def noise_from_bands(bands: list[tuple[float, float]]) -> float | None:
+    """Summarise the (low, high) dB bands around a place into one level (pure).
+
+    The lowest band shows up in the middle of loud blocks, so it only counts
+    when it is the only one, as in the hills.
+    """
+    levels = [min(max((low + high) / 2, _NOISE_MIN_DB), _NOISE_MAX_DB) for low, high in bands]
+    if not levels:
+        return None
+    audible = [level for level in levels if level > _NOISE_MIN_DB]
+    return statistics.median(audible or levels)
 
 
 # --- OpenStreetMap / Overpass (no key, place discovery) -------------------

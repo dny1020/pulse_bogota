@@ -46,6 +46,7 @@ class PlaceRead(PlaceBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    noise_db: float | None
     created_at: datetime
     updated_at: datetime
 

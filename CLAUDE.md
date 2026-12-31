@@ -30,7 +30,7 @@ Always `uv run …` from the repo root: the app is not an installed package
 ```
 core.py       Settings + logging          database.py  engine/session, models, seed, run_migrations
 schemas.py    all Pydantic models         engine.py    pure scoring + forecast baseline (no I/O)
-collectors.py weather/traffic/buses/events/google/air/osm    services.py  all business logic
+collectors.py weather/traffic/buses/events/google/air/noise/osm    services.py  all business logic
 api.py        every router (ALL_ROUTERS)  scheduler.py APScheduler jobs      main.py  app + lifespan
 ```
 
@@ -64,6 +64,11 @@ attributes; a direct function import would bind the original and bypass the patc
   `sample_buses` downloads it twice, 60 s apart: it blocks, so only the scheduler
   job calls it. `fetch_buses` just reads that sample (`None` if older than 15 min).
   The speed includes stops: compare it with the same place, not with free flow.
+- **Noise** (`Place.noise_db`, city noise map 2018-2021, keyless) is static
+  metadata: median of the bands within 50 m (a single point is unreliable). It is
+  20% of the Discovery Score (`engine.NOISE_WEIGHT`), never the Activity Score. `None` (unmapped or not looked up yet) leaves the score as it
+  was. `fill_missing_noise` runs at startup and daily for places without it;
+  moving a place clears the value.
 - `engine.py` is pure (no I/O). Weights: traffic .40 / weather .25 /
   events .20 / popularity .15. Missing signals → renormalise weights and lower
   `confidence`. **Graceful degradation is the core design.**

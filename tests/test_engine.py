@@ -6,6 +6,7 @@ from app.engine import (
     compute_activity,
     compute_discovery,
     popularity_score,
+    quietness_score,
     status_label,
 )
 
@@ -60,3 +61,17 @@ def test_discovery_prefers_calm_well_rated_obscure_places() -> None:
         activity_score=90, rating=4.7, rating_count=80000, category="viewpoint"
     )
     assert hidden > famous
+
+
+def test_quietness_score_limits() -> None:
+    assert quietness_score(35) == 100.0
+    assert quietness_score(80) == 0.0
+    assert quietness_score(57.5) == 50.0
+
+
+def test_discovery_rewards_silence_and_ignores_unknown_noise() -> None:
+    def score(noise_db: float | None) -> int:
+        return compute_discovery(50, 4.0, 1000, "cafe", noise_db)
+
+    assert score(35) > score(None) > score(80)
+    assert score(None) == compute_discovery(50, 4.0, 1000, "cafe")

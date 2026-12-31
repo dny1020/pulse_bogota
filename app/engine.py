@@ -21,6 +21,9 @@ ACTIVITY_WEIGHTS: dict[str, float] = {
     "popularity": 0.15,
 }
 
+# Share of the discovery score taken by ambient noise, when it is known.
+NOISE_WEIGHT = 0.20
+
 # (inclusive upper bound, label) ordered ascending.
 STATUS_BANDS: list[tuple[int, str]] = [
     (20, "Very Quiet"),
@@ -143,16 +146,23 @@ def popularity_score(rating: float | None, rating_count: int | None) -> float | 
     return round(0.5 * rating_part + 0.5 * volume_part, 2)
 
 
+def quietness_score(noise_db: float) -> float:
+    """Translate ambient noise into 0-100: 35 dB or less is 100, 80 or more is 0."""
+    return _clamp((80 - noise_db) / (80 - 35) * 100)
+
+
 def compute_discovery(
     activity_score: int | None,
     rating: float | None,
     rating_count: int | None,
     category: str,
+    noise_db: float | None = None,
 ) -> int:
     """Estimate how interesting/under-explored a place is (0-100).
 
     High when activity is low, ratings are good and the place is not
-    over-reviewed -- i.e. independent of raw popularity.
+    over-reviewed -- i.e. independent of raw popularity. When the ambient noise
+    is known it takes ``NOISE_WEIGHT`` of the score; otherwise nothing changes.
     """
     activity = activity_score if activity_score is not None else 50
     calmness = 100 - _clamp(activity)
@@ -161,6 +171,8 @@ def compute_discovery(
     category_bonus = 100.0 if category.lower() in DISCOVERY_FRIENDLY else 40.0
 
     score = 0.40 * calmness + 0.25 * rating_norm + 0.25 * obscurity + 0.10 * category_bonus
+    if noise_db is not None:
+        score = (1 - NOISE_WEIGHT) * score + NOISE_WEIGHT * quietness_score(noise_db)
     return round(_clamp(score))
 
 

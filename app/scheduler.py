@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from app import collectors, services
@@ -50,6 +52,15 @@ def _google_refresh_job() -> None:
         log.error("scheduled_google_refresh_failed", error=str(exc))
 
 
+def _noise_job() -> None:
+    try:
+        with SessionLocal() as db:
+            filled = services.fill_missing_noise(db)
+        log.info("scheduled_noise_lookup", filled=filled)
+    except Exception as exc:
+        log.error("scheduled_noise_lookup_failed", error=str(exc))
+
+
 def _anomaly_scan_job() -> None:
     try:
         with SessionLocal() as db:
@@ -64,7 +75,7 @@ def start_scheduler() -> BackgroundScheduler:
 
     Scoring runs on a fixed interval (default 15 min); OSM import, forecast
     training, Google refresh and anomaly scanning run weekly, each gated by its
-    own settings flag.
+    own settings flag. The noise lookup runs daily, only for places missing it.
 
     Weekly jobs use cron triggers (staggered on Sunday early morning) instead
     of interval ones: an interval trigger only fires N days after scheduler
@@ -78,6 +89,15 @@ def start_scheduler() -> BackgroundScheduler:
         "interval",
         minutes=settings.scheduler_interval_minutes,
         id="recalculate_scores",
+        replace_existing=True,
+    )
+    # Daily, and once right at startup so a new deploy does not wait for it.
+    scheduler.add_job(
+        _noise_job,
+        "cron",
+        hour=7,
+        next_run_time=datetime.now(UTC),
+        id="noise_lookup",
         replace_existing=True,
     )
     if settings.osm_import_enabled:

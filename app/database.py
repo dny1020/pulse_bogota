@@ -87,6 +87,9 @@ class Place(Base):
     rating: Mapped[float | None] = mapped_column(Float, default=None)
     rating_count: Mapped[int | None] = mapped_column(Integer, default=None)
 
+    # Approximate daytime noise in dB(A), from the city noise map.
+    noise_db: Mapped[float | None] = mapped_column(Float, default=None)
+
     # OSM element id ("node/123", "way/456") set by the Overpass importer.
     # Unique so re-imports update the same row instead of duplicating it.
     osm_id: Mapped[str | None] = mapped_column(String(60), default=None, unique=True)

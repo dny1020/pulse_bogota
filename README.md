@@ -36,7 +36,10 @@ next `EVENTS_WINDOW_HOURS` (default 24h, radius `EVENTS_RADIUS_KM`, default
 2 km).
 
 The **discovery score** rewards calm, well-rated, little-known places, so a
-quiet café can rank above a crowded landmark.
+quiet café can rank above a crowded landmark. Ambient noise is 20% of it when
+known: `noise_db` is the approximate daytime level from the
+[noise map](https://datosabiertos.bogota.gov.co/dataset/mapa-estrategico-de-ruido-diurno-jornada-ordinario-db-a)
+of the Secretaría Distrital de Ambiente (2018-2021, CC BY 4.0).
 
 ## Key endpoints
 
